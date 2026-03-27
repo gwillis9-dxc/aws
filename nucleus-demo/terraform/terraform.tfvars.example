@@ -1,0 +1,26 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# terraform.tfvars.example
+#
+# Copy to terraform.tfvars and populate before running:
+#   cp terraform.tfvars.example terraform.tfvars
+#
+# DO NOT commit terraform.tfvars to source control.
+# ─────────────────────────────────────────────────────────────────────────────
+
+aws_region  = "eu-west-1"
+environment = "demo"
+
+# ── EKS ──────────────────────────────────────────────────────────────────────
+cluster_name        = "nucleus-demo-eks"
+kubernetes_version  = "1.29"
+node_instance_types = ["m5.xlarge"]
+node_min_size       = 2
+node_max_size       = 6
+node_desired_size   = 3
+
+# ── Database ──────────────────────────────────────────────────────────────────
+db_name       = "nucleus"
+db_username   = "nucleus_admin"
+
+# ── Alerting ──────────────────────────────────────────────────────────────────
+alert_email = "nucleus-ops@dxc.com"

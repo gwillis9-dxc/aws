@@ -1,0 +1,72 @@
+---
+# App Mesh Virtual Node — nucleus-core
+# (Managed by App Mesh Controller — mirrors Terraform appmesh.tf resources
+#  but declared here for GitOps completeness)
+apiVersion: appmesh.k8s.aws/v1beta2
+kind: VirtualNode
+metadata:
+  name: nucleus-core
+  namespace: nucleus
+spec:
+  meshRef:
+    name: nucleus-demo-mesh
+    uid: ""  # populated by controller
+  podSelector:
+    matchLabels:
+      app: nucleus-core
+  listeners:
+    - portMapping:
+        port: 8080
+        protocol: http
+      healthCheck:
+        protocol: http
+        path: /health/live
+        healthyThreshold: 2
+        unhealthyThreshold: 3
+        timeoutMillis: 2000
+        intervalMillis: 5000
+  serviceDiscovery:
+    awsCloudMap:
+      namespaceName: nucleus.local
+      serviceName: nucleus-core
+  logging:
+    accessLog:
+      file:
+        path: /dev/stdout
+---
+# App Mesh Virtual Node — nucleus-api
+apiVersion: appmesh.k8s.aws/v1beta2
+kind: VirtualNode
+metadata:
+  name: nucleus-api
+  namespace: nucleus
+spec:
+  meshRef:
+    name: nucleus-demo-mesh
+    uid: ""
+  podSelector:
+    matchLabels:
+      app: nucleus-api
+  listeners:
+    - portMapping:
+        port: 8081
+        protocol: http
+      healthCheck:
+        protocol: http
+        path: /health/live
+        healthyThreshold: 2
+        unhealthyThreshold: 3
+        timeoutMillis: 2000
+        intervalMillis: 5000
+  backends:
+    - virtualService:
+        virtualServiceRef:
+          name: nucleus-core
+  serviceDiscovery:
+    awsCloudMap:
+      namespaceName: nucleus.local
+      serviceName: nucleus-api
+  logging:
+    accessLog:
+      file:
+        path: /dev/stdout

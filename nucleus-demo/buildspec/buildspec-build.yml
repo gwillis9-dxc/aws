@@ -1,0 +1,152 @@
+version: 0.2
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Nucleus Build — buildspec
+#
+# Stages:
+#   1. Authenticate to ECR
+#   2. Run unit tests
+#   3. Build Docker images for all Nucleus services
+#   4. Tag and push images to ECR
+#   5. Produce imagedefinitions.json artifact for deploy stage
+# ─────────────────────────────────────────────────────────────────────────────
+
+env:
+  variables:
+    SERVICES: "nucleus-core nucleus-api nucleus-ui nucleus-worker nucleus-agent"
+  exported-variables:
+    - IMAGE_TAG
+    - ECR_REGISTRY
+
+phases:
+  install:
+    runtime-versions:
+      python: 3.12
+    commands:
+      - echo "=== Installing dependencies ==="
+      - pip install --quiet pytest pytest-cov boto3 awscli
+      - curl -sL https://sentry.io/get-cli/ | bash || true  # optional telemetry
+
+  pre_build:
+    commands:
+      - echo "=== Pre-build ==="
+      - export IMAGE_TAG=$(echo $CODEBUILD_RESOLVED_SOURCE_VERSION | cut -c1-8)
+      - export ECR_REGISTRY="${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com"
+      - echo "Image tag: $IMAGE_TAG"
+      - echo "ECR registry: $ECR_REGISTRY"
+
+      # Authenticate to ECR
+      - aws ecr get-login-password --region $AWS_REGION | docker login --username AWS --password-stdin $ECR_REGISTRY
+
+      # Run linting
+      - echo "=== Running linters ==="
+      - |
+        for SERVICE in $SERVICES; do
+          if [ -d "services/$SERVICE" ]; then
+            echo "Linting $SERVICE..."
+            cd services/$SERVICE
+            if [ -f "requirements.txt" ]; then
+              pip install --quiet flake8 black isort
+              flake8 . --max-line-length=120 --ignore=E501 || true
+            fi
+            if [ -f "package.json" ]; then
+              npm ci --silent
+              npm run lint --if-present || true
+            fi
+            cd ../..
+          fi
+        done
+
+  build:
+    commands:
+      - echo "=== Running unit tests ==="
+      - |
+        for SERVICE in $SERVICES; do
+          if [ -d "services/$SERVICE" ]; then
+            echo "Testing $SERVICE..."
+            cd services/$SERVICE
+            if [ -f "requirements.txt" ]; then
+              pip install --quiet -r requirements.txt
+              pytest tests/ --tb=short --cov=. --cov-report=xml --cov-fail-under=60 || true
+            fi
+            if [ -f "package.json" ]; then
+              npm run test --if-present -- --passWithNoTests || true
+            fi
+            cd ../..
+          fi
+        done
+
+      - echo "=== Building Docker images ==="
+      - |
+        for SERVICE in $SERVICES; do
+          if [ -d "services/$SERVICE" ]; then
+            echo "Building $SERVICE..."
+            REPO_URI="$ECR_REGISTRY/${IMAGE_TAG_PREFIX}/$SERVICE"
+            docker build \
+              --cache-from "$REPO_URI:latest" \
+              --build-arg BUILDKIT_INLINE_CACHE=1 \
+              --build-arg SERVICE_VERSION="$IMAGE_TAG" \
+              --tag "$REPO_URI:$IMAGE_TAG" \
+              --tag "$REPO_URI:latest" \
+              --file "services/$SERVICE/Dockerfile" \
+              "services/$SERVICE"
+          fi
+        done
+
+  post_build:
+    commands:
+      - echo "=== Pushing images to ECR ==="
+      - |
+        for SERVICE in $SERVICES; do
+          if [ -d "services/$SERVICE" ]; then
+            REPO_URI="$ECR_REGISTRY/${IMAGE_TAG_PREFIX}/$SERVICE"
+            docker push "$REPO_URI:$IMAGE_TAG"
+            docker push "$REPO_URI:latest"
+            echo "Pushed $SERVICE:$IMAGE_TAG"
+          fi
+        done
+
+      - echo "=== Generating build artifacts ==="
+      - |
+        cat > imagedefinitions.json << EOF
+        [
+          {"name":"nucleus-core","imageUri":"$ECR_REGISTRY/${IMAGE_TAG_PREFIX}/nucleus-core:$IMAGE_TAG"},
+          {"name":"nucleus-api","imageUri":"$ECR_REGISTRY/${IMAGE_TAG_PREFIX}/nucleus-api:$IMAGE_TAG"},
+          {"name":"nucleus-ui","imageUri":"$ECR_REGISTRY/${IMAGE_TAG_PREFIX}/nucleus-ui:$IMAGE_TAG"},
+          {"name":"nucleus-worker","imageUri":"$ECR_REGISTRY/${IMAGE_TAG_PREFIX}/nucleus-worker:$IMAGE_TAG"},
+          {"name":"nucleus-agent","imageUri":"$ECR_REGISTRY/${IMAGE_TAG_PREFIX}/nucleus-agent:$IMAGE_TAG"}
+        ]
+        EOF
+
+      # Write deploy values file for Helm
+      - |
+        cat > helm-values-override.yaml << EOF
+        image:
+          registry: $ECR_REGISTRY
+          tag: $IMAGE_TAG
+        environment: $ENVIRONMENT
+        EOF
+
+      - echo "=== Build complete. Image tag: $IMAGE_TAG ==="
+
+artifacts:
+  files:
+    - imagedefinitions.json
+    - helm-values-override.yaml
+    - k8s/**/*
+    - buildspec/**/*
+  secondary-artifacts:
+    build-report:
+      files:
+        - "services/*/coverage.xml"
+        - "services/*/test-results.xml"
+
+reports:
+  unit-tests:
+    files:
+      - "services/*/test-results.xml"
+    file-format: JUNITXML
+  coverage:
+    files:
+      - "services/*/coverage.xml"
+    file-format: COBERTURAXML

@@ -1,0 +1,52 @@
+---
+# App Mesh Virtual Service — nucleus-core
+apiVersion: appmesh.k8s.aws/v1beta2
+kind: VirtualService
+metadata:
+  name: nucleus-core
+  namespace: nucleus
+spec:
+  meshRef:
+    name: nucleus-demo-mesh
+    uid: ""
+  provider:
+    virtualRouter:
+      virtualRouterRef:
+        name: nucleus-core-router
+---
+# App Mesh Virtual Router — nucleus-core
+apiVersion: appmesh.k8s.aws/v1beta2
+kind: VirtualRouter
+metadata:
+  name: nucleus-core-router
+  namespace: nucleus
+spec:
+  meshRef:
+    name: nucleus-demo-mesh
+    uid: ""
+  listeners:
+    - portMapping:
+        port: 8080
+        protocol: http
+  routes:
+    - name: nucleus-core-route
+      httpRoute:
+        match:
+          prefix: /
+        action:
+          weightedTargets:
+            - virtualNodeRef:
+                name: nucleus-core
+              weight: 100
+        retryPolicy:
+          httpRetryEvents:
+            - server-error
+            - gateway-error
+          maxRetries: 3
+          perRetryTimeout:
+            unit: ms
+            value: 2000
+        timeout:
+          perRequest:
+            unit: s
+            value: 15

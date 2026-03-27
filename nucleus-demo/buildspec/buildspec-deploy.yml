@@ -1,0 +1,115 @@
+version: 0.2
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Nucleus Deploy — buildspec
+#
+# Deploys Nucleus services to EKS using kubectl and Helm.
+# Assumes kubeconfig is configured via aws eks update-kubeconfig.
+# ─────────────────────────────────────────────────────────────────────────────
+
+env:
+  variables:
+    HELM_VERSION: "3.14.0"
+    KUBECTL_VERSION: "1.29.0"
+
+phases:
+  install:
+    commands:
+      - echo "=== Installing kubectl ==="
+      - curl -sLO "https://dl.k8s.io/release/v${KUBECTL_VERSION}/bin/linux/amd64/kubectl"
+      - chmod +x kubectl && mv kubectl /usr/local/bin/
+      - kubectl version --client
+
+      - echo "=== Installing Helm ==="
+      - curl -sLO "https://get.helm.sh/helm-v${HELM_VERSION}-linux-amd64.tar.gz"
+      - tar -zxf "helm-v${HELM_VERSION}-linux-amd64.tar.gz"
+      - mv linux-amd64/helm /usr/local/bin/
+      - helm version
+
+  pre_build:
+    commands:
+      - echo "=== Configuring kubeconfig ==="
+      - aws eks update-kubeconfig --name $CLUSTER_NAME --region $AWS_REGION
+      - kubectl cluster-info
+      - kubectl get nodes
+
+      - echo "=== Reading image tag from artifacts ==="
+      - export IMAGE_TAG=$(cat imagedefinitions.json | python3 -c "import sys,json; print(json.load(sys.stdin)[0]['imageUri'].split(':')[1])")
+      - echo "Deploying image tag: $IMAGE_TAG"
+
+      # Apply namespaces first
+      - kubectl apply -f k8s/namespaces.yaml
+
+  build:
+    commands:
+      - echo "=== Applying Kubernetes manifests ==="
+
+      # App Mesh resources
+      - kubectl apply -f k8s/appmesh/virtual-nodes.yaml
+      - kubectl apply -f k8s/appmesh/virtual-service.yaml
+
+      # Deploy services (substitute image placeholders)
+      - |
+        ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+        REGION=$AWS_REGION
+
+        for SERVICE in nucleus-core nucleus-api nucleus-ui; do
+          DIR="k8s/$SERVICE"
+          if [ -d "$DIR" ]; then
+            # Replace placeholders in manifests
+            sed -i \
+              -e "s|ACCOUNT_ID|$ACCOUNT_ID|g" \
+              -e "s|REGION|$REGION|g" \
+              -e "s|:latest|:$IMAGE_TAG|g" \
+              $DIR/*.yaml
+
+            kubectl apply -f $DIR/
+            echo "Applied $SERVICE manifests"
+          fi
+        done
+
+      # Apply Ingress
+      - |
+        # Populate ALB annotations from environment
+        WAF_ARN=$(aws wafv2 list-web-acls --scope REGIONAL --region $AWS_REGION \
+          --query "WebACLs[?Name=='nucleus-demo-web-acl'].ARN" --output text)
+        LOGS_BUCKET=$(aws s3api list-buckets \
+          --query "Buckets[?starts_with(Name, 'nucleus-demo-logs')].Name" --output text)
+        ALB_SG=$(aws ec2 describe-security-groups \
+          --filters "Name=group-name,Values=nucleus-demo-alb-sg" \
+          --query "SecurityGroups[0].GroupId" --output text --region $AWS_REGION)
+
+        sed -i \
+          -e "s|WAFV2_ACL_ARN|$WAF_ARN|g" \
+          -e "s|LOGS_BUCKET|$LOGS_BUCKET|g" \
+          -e "s|ALB_SECURITY_GROUP_ID|$ALB_SG|g" \
+          k8s/ingress.yaml
+
+        kubectl apply -f k8s/ingress.yaml
+
+      # Wait for rollouts
+      - echo "=== Waiting for rollouts ==="
+      - |
+        for DEPLOY in nucleus-core nucleus-api nucleus-ui; do
+          kubectl rollout status deployment/$DEPLOY -n nucleus --timeout=300s
+          echo "$DEPLOY rollout complete"
+        done
+
+  post_build:
+    commands:
+      - echo "=== Verifying deployment ==="
+      - kubectl get deployments -n nucleus
+      - kubectl get pods -n nucleus
+      - kubectl get ingress -n nucleus
+
+      - echo "=== Getting ALB DNS ==="
+      - |
+        ALB_DNS=$(kubectl get ingress nucleus-ingress -n nucleus \
+          -o jsonpath='{.status.loadBalancer.ingress[0].hostname}' 2>/dev/null || echo "pending")
+        echo "Nucleus UI available at: https://$ALB_DNS"
+
+      - echo "=== Deploy complete. Image tag: $IMAGE_TAG ==="
+
+artifacts:
+  files:
+    - imagedefinitions.json
