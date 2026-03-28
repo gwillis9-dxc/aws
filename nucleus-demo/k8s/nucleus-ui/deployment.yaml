@@ -1,0 +1,86 @@
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nucleus-ui
+  namespace: nucleus
+  labels:
+    app: nucleus-ui
+    version: v1
+    app.kubernetes.io/part-of: nucleus
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: nucleus-ui
+      version: v1
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  template:
+    metadata:
+      labels:
+        app: nucleus-ui
+        version: v1
+    spec:
+      serviceAccountName: default
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 101  # nginx user
+      containers:
+        - name: nucleus-ui
+          image: ACCOUNT_ID.dkr.ecr.REGION.amazonaws.com/nucleus-demo/nucleus-ui:latest
+          imagePullPolicy: Always
+          ports:
+            - name: http
+              containerPort: 3000
+              protocol: TCP
+          env:
+            - name: NUCLEUS_API_URL
+              value: "/api"
+            - name: NODE_ENV
+              value: "production"
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 200m
+              memory: 256Mi
+          livenessProbe:
+            httpGet:
+              path: /
+              port: 3000
+            initialDelaySeconds: 15
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 3000
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: false
+            capabilities:
+              drop: ["ALL"]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: nucleus-ui
+  namespace: nucleus
+  labels:
+    app: nucleus-ui
+    app.kubernetes.io/part-of: nucleus
+spec:
+  selector:
+    app: nucleus-ui
+  ports:
+    - name: http
+      port: 80
+      targetPort: 3000
+      protocol: TCP
+  type: ClusterIP

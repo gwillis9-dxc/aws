@@ -1,0 +1,49 @@
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: nucleus-api
+  namespace: nucleus
+  labels:
+    app: nucleus-api
+    app.kubernetes.io/part-of: nucleus
+spec:
+  selector:
+    app: nucleus-api
+  ports:
+    - name: http
+      port: 80
+      targetPort: 8081
+      protocol: TCP
+  type: ClusterIP
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: nucleus-api
+  namespace: nucleus
+  annotations:
+    eks.amazonaws.com/role-arn: arn:aws:iam::ACCOUNT_ID:role/nucleus-demo-nucleus-api-irsa
+  labels:
+    app: nucleus-api
+    app.kubernetes.io/part-of: nucleus
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: nucleus-api
+  namespace: nucleus
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: nucleus-api
+  minReplicas: 2
+  maxReplicas: 8
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 60

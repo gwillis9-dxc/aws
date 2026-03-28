@@ -1,0 +1,115 @@
+version: 0.2
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Nucleus Security Scan — buildspec (Trivy)
+#
+# Scans all built Nucleus container images for CVEs.
+# Pipeline gate: fails if any CRITICAL vulnerabilities are found.
+# ─────────────────────────────────────────────────────────────────────────────
+
+env:
+  variables:
+    SERVICES: "nucleus-core nucleus-api nucleus-ui nucleus-worker nucleus-agent"
+    TRIVY_VERSION: "0.50.1"
+    SEVERITY: "CRITICAL,HIGH"
+    EXIT_CODE: "1"  # fail on critical
+
+phases:
+  install:
+    commands:
+      - echo "=== Installing Trivy ==="
+      - curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sh -s -- -b /usr/local/bin v${TRIVY_VERSION}
+      - trivy --version
+
+  pre_build:
+    commands:
+      - echo "=== Authenticating to ECR ==="
+      - aws ecr get-login-password --region $AWS_REGION | docker login --username AWS --password-stdin $ECR_REGISTRY
+      - export IMAGE_TAG=$(cat imagedefinitions.json | python3 -c "import sys,json; print(json.load(sys.stdin)[0]['imageUri'].split(':')[1])")
+      - echo "Scanning image tag: $IMAGE_TAG"
+
+      # Update Trivy DB
+      - trivy image --download-db-only
+
+  build:
+    commands:
+      - echo "=== Running Trivy container scans ==="
+      - mkdir -p scan-results
+      - SCAN_FAILED=0
+      - |
+        for SERVICE in $SERVICES; do
+          IMAGE_URI="$ECR_REGISTRY/nucleus-demo/$SERVICE:$IMAGE_TAG"
+          echo "Scanning $IMAGE_URI..."
+
+          # Full JSON report (stored as artifact)
+          trivy image \
+            --format json \
+            --output "scan-results/$SERVICE-full.json" \
+            --severity CRITICAL,HIGH,MEDIUM \
+            --ignore-unfixed \
+            "$IMAGE_URI" || true
+
+          # Table report for logs
+          trivy image \
+            --format table \
+            --severity $SEVERITY \
+            --ignore-unfixed \
+            "$IMAGE_URI" || true
+
+          # Gate: fail if CRITICAL found
+          trivy image \
+            --format json \
+            --severity CRITICAL \
+            --ignore-unfixed \
+            --exit-code $EXIT_CODE \
+            "$IMAGE_URI"
+          if [ $? -ne 0 ]; then
+            echo "CRITICAL vulnerabilities found in $SERVICE!"
+            SCAN_FAILED=1
+          fi
+        done
+
+        if [ $SCAN_FAILED -ne 0 ]; then
+          echo "=== SCAN FAILED: Critical vulnerabilities detected. Pipeline halted. ==="
+          exit 1
+        fi
+
+      # ECR native scanning results (enhanced scanning)
+      - echo "=== Checking ECR native scan results ==="
+      - |
+        for SERVICE in $SERVICES; do
+          aws ecr describe-image-scan-findings \
+            --repository-name "nucleus-demo/$SERVICE" \
+            --image-id imageTag=$IMAGE_TAG \
+            --region $AWS_REGION \
+            --output json > "scan-results/$SERVICE-ecr.json" 2>/dev/null || true
+        done
+
+  post_build:
+    commands:
+      - echo "=== Security scan complete ==="
+      - |
+        echo "Summary:"
+        for SERVICE in $SERVICES; do
+          if [ -f "scan-results/$SERVICE-full.json" ]; then
+            CRITICAL=$(cat "scan-results/$SERVICE-full.json" | python3 -c "
+        import sys, json
+        data = json.load(sys.stdin)
+        count = sum(len([v for v in r.get('Vulnerabilities', []) if v.get('Severity') == 'CRITICAL'])
+                    for r in data.get('Results', []))
+        print(count)" 2>/dev/null || echo "0")
+            HIGH=$(cat "scan-results/$SERVICE-full.json" | python3 -c "
+        import sys, json
+        data = json.load(sys.stdin)
+        count = sum(len([v for v in r.get('Vulnerabilities', []) if v.get('Severity') == 'HIGH'])
+                    for r in data.get('Results', []))
+        print(count)" 2>/dev/null || echo "0")
+            echo "  $SERVICE: CRITICAL=$CRITICAL HIGH=$HIGH"
+          fi
+        done
+
+artifacts:
+  files:
+    - scan-results/**/*
+    - imagedefinitions.json
+    - helm-values-override.yaml

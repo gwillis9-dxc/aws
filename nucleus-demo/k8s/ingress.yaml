@@ -1,0 +1,61 @@
+---
+# AWS Load Balancer Controller — Application Load Balancer Ingress
+# Routes external HTTPS traffic to Nucleus services
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: nucleus-ingress
+  namespace: nucleus
+  annotations:
+    # AWS Load Balancer Controller annotations
+    kubernetes.io/ingress.class: alb
+    alb.ingress.kubernetes.io/scheme: internet-facing
+    alb.ingress.kubernetes.io/target-type: ip
+    alb.ingress.kubernetes.io/listen-ports: '[{"HTTPS":443},{"HTTP":80}]'
+    alb.ingress.kubernetes.io/ssl-redirect: "443"
+    alb.ingress.kubernetes.io/healthcheck-path: /health
+    alb.ingress.kubernetes.io/healthcheck-interval-seconds: "15"
+    alb.ingress.kubernetes.io/healthcheck-timeout-seconds: "5"
+    alb.ingress.kubernetes.io/healthy-threshold-count: "2"
+    alb.ingress.kubernetes.io/unhealthy-threshold-count: "3"
+    # WAF association (ARN populated via Helm values or kustomize patch)
+    alb.ingress.kubernetes.io/wafv2-acl-arn: WAFV2_ACL_ARN
+    # Load balancer attributes
+    alb.ingress.kubernetes.io/load-balancer-attributes: >-
+      idle_timeout.timeout_seconds=60,
+      deletion_protection.enabled=false,
+      access_logs.s3.enabled=true,
+      access_logs.s3.bucket=LOGS_BUCKET,
+      access_logs.s3.prefix=alb-logs
+    # Security groups
+    alb.ingress.kubernetes.io/security-groups: ALB_SECURITY_GROUP_ID
+  labels:
+    app.kubernetes.io/part-of: nucleus
+spec:
+  rules:
+    - http:
+        paths:
+          # UI — served at /
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: nucleus-ui
+                port:
+                  number: 80
+          # API — served at /api
+          - path: /api
+            pathType: Prefix
+            backend:
+              service:
+                name: nucleus-api
+                port:
+                  number: 80
+          # Health — served at /health
+          - path: /health
+            pathType: Exact
+            backend:
+              service:
+                name: nucleus-api
+                port:
+                  number: 80

@@ -1,0 +1,26 @@
+---
+# Nucleus application namespace — App Mesh sidecar injection enabled
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: nucleus
+  labels:
+    appmesh.k8s.aws/sidecarInjectorWebhook: enabled
+    mesh: nucleus-demo-mesh
+    app.kubernetes.io/part-of: nucleus
+---
+# Nucleus monitoring namespace
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: nucleus-monitoring
+  labels:
+    app.kubernetes.io/part-of: nucleus
+---
+# App Mesh system namespace (created by Helm chart, declared here for clarity)
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: appmesh-system
+  labels:
+    app.kubernetes.io/part-of: nucleus-infrastructure
